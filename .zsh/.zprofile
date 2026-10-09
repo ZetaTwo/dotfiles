@@ -1,9 +1,6 @@
 #
 # Executes commands at login pre-zshrc.
 #
-# Authors:
-#   Sorin Ionescu <sorin.ionescu@gmail.com>
-#
 
 #
 # Browser
@@ -18,10 +15,10 @@ fi
 #
 
 if [[ -z "$EDITOR" ]]; then
-  export EDITOR='nano'
+  export EDITOR='vim'
 fi
 if [[ -z "$VISUAL" ]]; then
-  export VISUAL='nano'
+  export VISUAL='vim'
 fi
 if [[ -z "$PAGER" ]]; then
   export PAGER='less'
@@ -34,6 +31,13 @@ fi
 if [[ -z "$LANG" ]]; then
   export LANG='en_US.UTF-8'
 fi
+
+#
+# Tools
+#
+
+export BUN_INSTALL="$HOME/.bun"
+export PNPM_HOME="$HOME/.local/share/pnpm"
 
 #
 # Paths
@@ -50,13 +54,15 @@ typeset -gU cdpath fpath mailpath path
 # Set the list of directories that Zsh searches for programs.
 path=(
   /usr/local/{,s}bin(N)
-  /usr/local/go/bin
-  ~/.cargo/bin
-  ~/.local/bin
-  ~/tools/010editor
-  $(/usr/local/go/bin/go env GOPATH)/bin
-  ~/.pyenv/bin
-  $BUN_INSTALL/bin
+  /usr/local/go/bin(N)
+  ~/.cargo/bin(N)
+  ~/.local/bin(N)
+  ~/tools/010editor(N)
+  ${GOPATH:-$HOME/go}/bin(N)
+  ~/.pyenv/bin(N)
+  $BUN_INSTALL/bin(N)
+  $PNPM_HOME(N)
+  ~/.atuin/bin(N)
   $path
 )
 
