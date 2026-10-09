@@ -1,20 +1,9 @@
 # Config
 .cfg
 
-# IDA Pro working files
-*.id0
-*.id1
-*.id2
-*.nam
-*.til
-
-# Debugging artifacts
-core
-!core/
-
-# Credentials
-.gitcookies
-
-# Project files
-.claude/
-.vscode/
+# Track only real config from ~/.claude; nested .claude/ dirs stay ignored globally.
+!/.claude/
+/.claude/*
+!/.claude/settings.json
+!/.claude/skills/
+/.claude/skills/synced/
