@@ -14,3 +14,7 @@ core
 
 # Credentials
 .gitcookies
+
+# Project files
+.claude/
+.vscode/
