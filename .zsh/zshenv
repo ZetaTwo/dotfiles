@@ -14,6 +14,4 @@ fi
 . "$HOME/.atuin/bin/env"
 export SDCCDIR="$HOME/tools/sdcc"
 export PIN_ROOT="$HOME/tools/pin"
-export VIRTUALENVWRAPPER_PYTHON=/usr/bin/python
-export WORKON_HOME=$HOME/.virtualenvs
 export BUN_INSTALL="$HOME/.bun"

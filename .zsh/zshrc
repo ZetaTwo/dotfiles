@@ -15,8 +15,8 @@ setopt PROMPT_SP
 
 alias config='/usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME'
 
-if command -v exa &> /dev/null; then
-  alias ls='exa'
+if command -v eza &> /dev/null; then
+  alias ls='eza'
 fi
 if command -v duf &> /dev/null; then
   alias df='duf'
