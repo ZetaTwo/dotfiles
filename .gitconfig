@@ -6,7 +6,6 @@
     defaultBranch = main
 
 [core]
-    excludesfile = /home/zetatwo/.gitignore
     pager = delta
 
 [pull]
