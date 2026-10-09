@@ -1,4 +1,5 @@
 {
   "theme": "dark",
-  "tui": "fullscreen"
+  "tui": "fullscreen",
+  "effortLevel": "high"
 }

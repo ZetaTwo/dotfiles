@@ -1,16 +1,4 @@
 **/.claude/settings.local.json
-
-# IDA Pro working files
-*.id0
-*.id1
-*.id2
-*.nam
-*.til
-
-# Debugging artifacts
-core
-!core/
-
 # Credentials
 .gitcookies
 
