@@ -33,6 +33,7 @@ pub struct Item {
     pub text_content: Option<String>,
     pub metadata: Option<JsonValue>,
     pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Insertable)]

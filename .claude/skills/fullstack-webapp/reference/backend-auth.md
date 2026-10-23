@@ -255,6 +255,7 @@ pub struct User {
     pub is_admin: bool,
     pub token_generation: i32,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, Insertable)]

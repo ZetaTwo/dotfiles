@@ -138,8 +138,10 @@ part of this skill. Running the test suites in CI is in scope. If the user has a
   `mod` and the `.merge()` with `#[cfg(feature = "...")]`.
 
 **Data modeling**
-- Use UUID PKs (`gen_random_uuid()`), `TIMESTAMPTZ NOT NULL DEFAULT now()`, and an index for
-  each query shape you actually run.
+- Use UUID PKs (`gen_random_uuid()`), `created_at` and `updated_at` as
+  `TIMESTAMPTZ NOT NULL DEFAULT now()`, and an index for each query shape you actually run.
+  `updated_at` is maintained by diesel's trigger: `SELECT diesel_manage_updated_at('<table>');`
+  right after each `CREATE TABLE`. Only append-only tables (audit logs) skip it.
 - For case-insensitive text (usernames, emails), use an ICU nondeterministic collation
   (`case_insensitive`), not CITEXT.
 - Fixed value sets use a PG enum + `DbEnum` + `#[serde(rename_all = "lowercase")]`. Sets that

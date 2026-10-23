@@ -250,7 +250,7 @@ dir = "migrations"
 
 ## Migrations
 
-Order: the collation first, then tables in FK dependency order. Every migration gets a real
+Order: diesel's initial setup (from `diesel setup`), the collation, then tables in FK dependency order. Every migration gets a real
 `down.sql`.
 
 Case-insensitive collation (used instead of CITEXT):
@@ -266,6 +266,10 @@ CREATE COLLATION case_insensitive (
 DROP COLLATION case_insensitive;
 ```
 
+`diesel setup` generates `00000000000000_diesel_initial_setup`, which defines
+`diesel_manage_updated_at(regclass)`. Keep it as the first migration: every table registers its
+`updated_at` trigger with it.
+
 Users table, which every app gets:
 
 ```sql
@@ -276,8 +280,12 @@ CREATE TABLE users (
     password_hash TEXT NOT NULL,
     is_admin BOOLEAN NOT NULL DEFAULT false,
     token_generation INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Sets updated_at on every UPDATE that doesn't set it explicitly.
+SELECT diesel_manage_updated_at('users');
 ```
 
 A resource with a PG enum, a row-shape CHECK, and query-shaped indexes:
@@ -295,12 +303,15 @@ CREATE TABLE items (
     url TEXT,
     metadata JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT items_payload_shape CHECK (
         (kind = 'text' AND text_content IS NOT NULL AND url IS NULL)
         OR
         (kind = 'link' AND url IS NOT NULL AND text_content IS NULL)
     )
 );
+
+SELECT diesel_manage_updated_at('items');
 
 CREATE INDEX items_user_id_created_at_idx ON items (user_id, created_at DESC);
 CREATE INDEX items_status_idx ON items (status);
