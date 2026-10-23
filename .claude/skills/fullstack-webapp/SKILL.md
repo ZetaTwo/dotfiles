@@ -158,6 +158,8 @@ part of this skill. Running the test suites in CI is in scope. If the user has a
 - Every token carries a `pur` (purpose) claim, and decoding checks it, so a refresh token (or a
   short-lived flow token: OAuth state, magic link) can never pass as an access token. Short-lived
   flow tokens are PASETO payload tokens, not DB rows.
+- Every token sets `nbf` a minute in the past. rusty_paseto's default `nbf` is the instant of
+  issue, so a backwards clock step makes fresh tokens fail with random 401s.
 - Passwords use argon2id with default params. There is no admin bootstrap route: promote the
   first admin with SQL.
 

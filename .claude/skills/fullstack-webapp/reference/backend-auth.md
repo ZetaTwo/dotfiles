@@ -59,6 +59,16 @@ pub struct RefreshClaims {
     pub token_generation: i32,
 }
 
+/// How far behind the issuer's clock a verifier's may be. `PasetoBuilder::default()` sets `nbf`
+/// to the instant of issue, so any backwards clock step (NTP, VM time sync) or skew between
+/// servers would reject a token issued a moment ago.
+const CLOCK_LEEWAY: Duration = Duration::minutes(1);
+
+fn not_before() -> Result<NotBeforeClaim, AppError> {
+    NotBeforeClaim::try_from((Utc::now() - CLOCK_LEEWAY).to_rfc3339())
+        .map_err(paseto_err("setting not-before claim"))
+}
+
 fn paseto_err<E: Into<PasetoError>>(context: &'static str) -> impl Fn(E) -> AppError {
     move |e| AppError::Paseto { context, source: e.into() }
 }
@@ -69,6 +79,7 @@ pub fn encode_access_token(key: &PasetoKey, claims: &AccessClaims) -> Result<Str
     let user_id = claims.user_id.to_string();
     PasetoBuilder::<V4, Local>::default()
         .set_claim(ExpirationClaim::try_from(exp).map_err(paseto_err(CTX))?)
+        .set_claim(not_before()?)
         .set_claim(SubjectClaim::from(user_id.as_str()))
         .set_claim(CustomClaim::new("pur", ACCESS_PURPOSE).map_err(paseto_err(CTX))?)
         .set_claim(CustomClaim::new("gen", claims.token_generation).map_err(paseto_err(CTX))?)
@@ -77,7 +88,8 @@ pub fn encode_access_token(key: &PasetoKey, claims: &AccessClaims) -> Result<Str
         .map_err(paseto_err(CTX))
 }
 
-// encode_refresh_token: same, Duration::days(30), REFRESH_PURPOSE, no "adm" claim.
+// encode_refresh_token: same (including `not_before()`), Duration::days(30), REFRESH_PURPOSE,
+// no "adm" claim. Every token the app builds sets `not_before()`.
 
 /// Parses a token and checks its purpose. Any failure (bad key, expired, garbage, wrong purpose)
 /// is a 401, not a 500.
@@ -116,8 +128,13 @@ When an app needs short-lived tokens for a flow, add an enum of purposes and a g
 pending sign-up waiting for an email. The pair puts a serde payload in a `dat` claim and checks
 `pur` through the same `parse`. Such tokens are stateless, so they need no table and no cleanup.
 
+Without the `nbf` leeway, tokens fail with "cannot be used before" whenever the clock steps
+back. This showed up as flaky 401s right after login, in integration tests under load on WSL,
+and would show up in production after an NTP correction or across servers with skewed clocks.
+
 Unit tests to include:
 - access and refresh round-trips;
+- the decoded `nbf` is at least ~a minute in the past (the leeway is there);
 - a refresh token rejected as an access token (wrong purpose);
 - a token from a different key rejected;
 - an expired token rejected;
