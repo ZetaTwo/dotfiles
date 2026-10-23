@@ -212,11 +212,16 @@ const backendBin = resolve(process.env.APP_BACKEND_BIN ?? '../backend/target/deb
 const configPath = resolve('e2e/.tmp/config.toml')
 mkdirSync(resolve('e2e/.tmp'), { recursive: true })
 const stub = `http://127.0.0.1:${STUB_PORT}`
-writeFileSync(configPath, `database_url = "${databaseUrl}"
+writeFileSync(configPath, `[app]
 paseto_key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
 cookie_domain = "localhost"
 listen_addr = "127.0.0.1:${BACKEND_PORT}"
-some_api_endpoint = "${stub}/some-api"
+
+[database]
+url = "${databaseUrl}"
+
+[some_api]
+endpoint = "${stub}/some-api"
 `)
 
 export default defineConfig({

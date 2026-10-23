@@ -21,8 +21,9 @@ Versions are what canst used; bump to latest stable when starting fresh.
 | DB | Postgres 16, `diesel` 2 (postgres, uuid, chrono, serde_json) + `diesel-async` (postgres, deadpool), `diesel_migrations`, `diesel-derive-enum` |
 | Auth | `rusty_paseto` (v4.local), `argon2` (argon2id), `base64` |
 | API docs | `axum-openapi3` `#[endpoint]` + `utoipa` (spec generated from code at `GET /api/openapi.json`) |
-| Errors/config/logging | `thiserror`, `serde` + `toml`, `clap` (derive), `tracing` + `tracing-subscriber` (env-filter) |
+| Errors/config/logging | `thiserror`, `serde` + `figment` (toml), `clap` (derive), `tracing` + `tracing-subscriber` (env-filter, json) |
 | Outbound HTTP | `reqwest` (one shared `Client` in `AppState`) |
+| File storage (only if the app stores files) | `object_store` (aws); tests use the Adobe S3Mock container |
 | Backend tests | `testcontainers` + `testcontainers-modules` (postgres), `wiremock`, `tower` (util, for `oneshot`), `cargo-llvm-cov` |
 | Frontend | Vue 3 `<script setup lang="ts">`, `vue-router`, `pinia` (setup stores), Vite, `vue-tsc`, **pnpm** (never npm) |
 | Frontend tests | Vitest + `@vue/test-utils` (jsdom); `@playwright/test` with system Chrome, `pg` for DB fixtures |
@@ -35,10 +36,11 @@ backend/
   config/local.example.toml        # committed; local.toml is gitignored
   migrations/                      # diesel CLI timestamped dirs, up.sql + down.sql
   src/
-    main.rs        # clap --config, tracing init, prints StartupError via Display
+    main.rs        # clap --config; serve / migrate / seed; tracing init; graceful shutdown
     lib.rs         # AppState, FromRef impls, build_router(state) — shared by main and tests
-    config.rs      # Config (serde from TOML)
+    config.rs      # Config: [app], [database], per-service sections; load / load_database / load_seed
     startup.rs     # StartupError (never becomes an HTTP response)
+    seed.rs        # idempotent staging test data for the `seed` subcommand
     error.rs       # AppError -> JSON {error, code}
     authz.rs       # Capability, Read/Edit/Delete, Authorized<T, C>, authorize_* fns
     api_types.rs   # path-param newtypes for the OpenAPI macro (UuidParam)
@@ -49,6 +51,7 @@ backend/
   tests/
     common/mod.rs  # TestApp harness (mod.rs so cargo doesn't treat it as a test binary)
     api.rs         # integration suite
+    seed.rs        # seed runs twice cleanly and yields usable data
 frontend/
   index.html (data-theme on <html>)  vite.config.ts  package.json  playwright.config.ts
   e2e/                             # Playwright: run.sh, fixtures.ts, stub-server.mjs, *.spec.ts
@@ -69,20 +72,39 @@ CLAUDE.md    # includes "## Deviations from fullstack-webapp"
 
 **Config & secrets**
 - Secrets live only in a gitignored TOML file (`backend/config/local.toml`) whose path is passed
-  as `--config <path>`. No env vars for config or secrets; `RUST_LOG` is the only exception. Commit
+  as `--config <path>`. It has one section per concern: `[app]` (key, cookie domain, listen
+  address, log format), `[database]`, `[seed]`, and one per external service or optional
+  integration. An optional integration is an `Option` section, and leaving it out turns the
+  feature off. Load it with figment (`Toml::file_exact`), so a subcommand can extract only the
+  sections it needs. No env vars for config or secrets; `RUST_LOG` is the only exception. Commit
   `local.example.toml` with placeholders and the command that generates each secret
   (`openssl rand -base64 32`).
 - Every external HTTP endpoint the app calls is a `Config` field with a `#[serde(default = ...)]`
   pointing at the real URL. That field is how tests swap in a wiremock server.
-- `auto_migrate: bool` (default false) is a dev-only shortcut that runs embedded migrations at startup.
+- When an outbound request's URL carries a secret (an API key in the query), pass its
+  `reqwest::Error` through `without_url()` before logging or storing it.
+- `[database] auto_migrate` (default false) runs embedded migrations at server start. It exists
+  only in debug builds (`#[cfg(debug_assertions)]`).
 - `log_format` (`text` by default) can be set to `json` when the deploy environment's log
   pipeline wants JSON lines (`.json().flatten_event(true)`, so `level`/`message` are top level).
   Only set it if that environment actually parses JSON.
 
 **Operational hooks** (every app has these, wherever it ends up running)
-- `<app>-backend --config <path> migrate` applies the embedded migrations and exits. The default
-  (no subcommand) runs the server. Migrations run as their own step before a new version starts,
-  never implicitly at server startup outside dev.
+- `<app>-backend --config <path> migrate` applies the embedded migrations and exits. It reads
+  only `[database]` (`load_database`), so the migration step needs no app secrets. The default
+  (no subcommand, or `serve`) runs the server. Migrations run as their own step before a new
+  version starts, never implicitly at server startup outside dev.
+- `<app>-backend --config <path> seed` inserts staging test data and exits. It reads only
+  `[database]` and `[seed]`, and refuses unless the config has `[seed] enabled = true` (only
+  staging's config has it). It's idempotent, so it can run on every rollout:
+  - every row has a UUIDv5 id and inserts skip conflicts;
+  - real rows win;
+  - seed users can't log in;
+  - time-dependent rows are keyed by date or week, so the data rolls forward.
+- `migrate` and `seed` always log JSON. `main` reports a `StartupError` as a `tracing::error!`
+  once tracing is up, and with `eprintln!` before that.
+- `serve` shuts down gracefully on SIGTERM or Ctrl-C (`with_graceful_shutdown`). As a container's
+  PID 1 it would otherwise be SIGKILLed.
 - `GET /api/healthz` round-trips the database (`SELECT 1` via `DbConn`) and returns 200, or 503
   when the pool can't get a connection. It's a plain `.route()`, not an `#[endpoint]`.
 
@@ -133,6 +155,9 @@ part of this skill. Running the test suites in CI is in scope. If the user has a
   SameSite=Lax) and a 30-day refresh token (`path=/api/auth/refresh`, SameSite=Strict), rotated
   on refresh. `users.token_generation` is embedded in both tokens; `logout-all` increments it,
   which revokes every outstanding refresh token.
+- Every token carries a `pur` (purpose) claim, and decoding checks it, so a refresh token (or a
+  short-lived flow token: OAuth state, magic link) can never pass as an access token. Short-lived
+  flow tokens are PASETO payload tokens, not DB rows.
 - Passwords use argon2id with default params. There is no admin bootstrap route: promote the
   first admin with SQL.
 
@@ -162,6 +187,8 @@ part of this skill. Running the test suites in CI is in scope. If the user has a
   the same `build_router`, driven by `tower::ServiceExt::oneshot`, with no socket.
 - Outbound HTTP is pointed at `wiremock` via `TestApp::spawn_with_config`. Tests must never hit
   the real internet.
+- File storage is tested against the Adobe S3Mock container (MinIO no longer publishes images),
+  in `cargo test`, `e2e/run.sh` and CI. S3Mock doesn't verify signatures.
 - Unit tests for pure logic go in `#[cfg(test)] mod tests` next to the code: token round-trips and
   rejection, password hash/verify, error-body shape, URL parsing.
 - Measure coverage with `cargo llvm-cov`. Test each Cargo feature both enabled and disabled.
@@ -178,12 +205,12 @@ part of this skill. Running the test suites in CI is in scope. If the user has a
 
 | Writing… | Read |
 |---|---|
-| Cargo.toml, main.rs (incl. `migrate`), lib.rs (incl. healthz), config.rs, startup.rs | `reference/backend-core.md` |
+| Cargo.toml, main.rs (incl. `migrate`, `seed`), lib.rs (incl. healthz), config.rs, startup.rs, seed.rs | `reference/backend-core.md` |
 | error.rs, db/mod.rs, migrations, diesel.toml | `reference/backend-errors-db.md` |
 | auth/* , auth routes, cookies | `reference/backend-auth.md` |
 | authz.rs, admin gating | `reference/backend-authz.md` |
 | a resource's model + routes, feature flags, `UuidParam` | `reference/backend-routes.md` |
-| tests/common/mod.rs, tests/api.rs, coverage | `reference/backend-testing.md` |
+| tests/common/mod.rs, tests/api.rs, coverage, file storage (S3) | `reference/backend-testing.md` |
 | anything in frontend/ | `reference/frontend.md` |
 | frontend unit/component tests, Playwright browser tests | `reference/frontend-testing.md` |
 
@@ -195,7 +222,7 @@ placeholder names into a real project.
 1. `cargo new backend --lib` (add `src/main.rs`) and set up the deps from `backend-core.md`.
    `cargo install diesel_cli --no-default-features --features postgres` if missing.
 2. Write `config/local.example.toml`, `.gitignore` entries, `config.rs`, `startup.rs`,
-   `error.rs`, `db/mod.rs`, `lib.rs`, and `main.rs`.
+   `error.rs`, `db/mod.rs`, `lib.rs`, `main.rs`, and a first `seed.rs`.
 3. `createuser <app> --pwprompt && createdb <app> --owner=<app>`. Copy the example config to
    `local.toml` and fill it in.
 4. `diesel setup`, then add migrations: the collation, then `users` (with `is_admin`,
@@ -203,8 +230,9 @@ placeholder names into a real project.
 5. Write the auth module and auth routes (register/login/refresh/logout/logout-all/me), plus
    `authz.rs`.
 6. Write `tests/common/mod.rs` and a first `tests/api.rs` covering an empty-DB smoke test,
-   `/api/healthz`, the OpenAPI document being well formed, and the auth flow. Check that
-   `cargo run -- --config config/local.toml migrate` works.
+   `/api/healthz`, the OpenAPI document being well formed, and the auth flow, plus
+   `tests/seed.rs`. Check that `cargo run -- --config config/local.toml migrate` works and that
+   `seed` refuses without `[seed] enabled = true`.
 7. Scaffold the frontend: `pnpm create vite@latest frontend -- --template vue-ts`, then
    `pnpm add vue-router pinia`. Add the Vite proxy, `api/client.ts`, `api/types.ts`, the auth
    store, the router, and the theme files.

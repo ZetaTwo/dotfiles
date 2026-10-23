@@ -18,7 +18,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, Response, StatusCode};
 use axum::Router;
 use <app>_backend::auth::paseto::PasetoKey;
-use <app>_backend::config::{Config, LogFormat};
+use <app>_backend::config::{AppConfig, Config, DatabaseConfig, LogFormat, SomeApiConfig};
 use <app>_backend::{build_router, db, AppState};
 use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::AsyncRunner;
@@ -64,21 +64,23 @@ async fn boot_container_and_migrate() -> (ContainerAsync<Postgres>, String) {
 
 fn base_config(database_url: String) -> Config {
     Config {
-        database_url,
-        paseto_key: TEST_PASETO_KEY_B64.to_string(),
-        cookie_domain: "localhost".to_string(),
-        listen_addr: "127.0.0.1:0".to_string(),
+        app: AppConfig {
+            paseto_key: TEST_PASETO_KEY_B64.to_string(),
+            cookie_domain: "localhost".to_string(),
+            listen_addr: "127.0.0.1:0".to_string(),
+            log_format: LogFormat::Text,
+        },
+        database: DatabaseConfig { url: database_url, auto_migrate: false },
         // Every external endpoint defaults to an unroutable URL — tests must opt in to a mock.
-        some_api_endpoint: "http://127.0.0.1:0/unused".to_string(),
-        auto_migrate: false,
-        log_format: LogFormat::Text,
+        some_api: SomeApiConfig { endpoint: "http://127.0.0.1:0/unused".to_string() },
+        storage: None,
     }
 }
 
 async fn app_state_for(config: Config) -> AppState {
-    let pool = db::build_pool(&config.database_url);
+    let pool = db::build_pool(&config.database.url);
     let paseto_key = Arc::new(
-        PasetoKey::from_base64(&config.paseto_key).expect("valid base64 test paseto key"),
+        PasetoKey::from_base64(&config.app.paseto_key).expect("valid base64 test paseto key"),
     );
     AppState { pool, http_client: reqwest::Client::new(), config, paseto_key }
 }
@@ -214,7 +216,7 @@ async fn external_metadata_comes_from_mocked_provider() {
         .await;
 
     let app = TestApp::spawn_with_config(|c| {
-        c.some_api_endpoint = format!("{}/oembed", mock.uri());
+        c.some_api.endpoint = format!("{}/oembed", mock.uri());
     }).await;
     // ... create the resource, assert the stored metadata
 }
@@ -226,6 +228,46 @@ feature flag both on and off.
 
 Unit-level wiremock cases for an external client (non-2xx, malformed JSON, unreachable) must
 assert the degradation you designed, e.g. metadata stays `None`.
+
+## File storage (S3)
+
+When an app stores files, use `object_store` with the `aws` feature (S3, or any S3-compatible
+service via `endpoint`). Make it an optional `Option<...>` config section, so a missing section
+turns the feature off and its routes return 404. Hand out downloads as short-lived presigned URLs
+(`Signer::signed_url`) instead of streaming files through the API. In `object_store` 0.14 the
+`put`/`delete` helpers live on the `ObjectStoreExt` trait.
+
+Tests run against **Adobe S3Mock**. MinIO no longer publishes container images, so it can't be
+pulled. S3Mock doesn't verify signatures, so a test proves a presigned URL points at the right
+object but not that its signature is valid. Note that gap where it matters.
+
+```rust
+/// An S3-compatible test server with an empty `files` bucket, plus the matching config. Keep the
+/// container alive for as long as the app uses it.
+pub async fn start_s3() -> (ContainerAsync<testcontainers::GenericImage>, StorageConfig) {
+    use testcontainers::core::WaitFor;
+    let host_port = free_local_port();
+    let container = testcontainers::GenericImage::new("docker.io/adobe/s3mock", "4.7.0")
+        .with_wait_for(WaitFor::message_on_stdout("Started S3MockApplication"))
+        .with_env_var("COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS", "files")
+        .with_mapped_port(host_port, 9090.tcp())
+        .start()
+        .await
+        .expect("failed to start s3mock container");
+    let config = StorageConfig {
+        bucket: "files".into(),
+        region: "us-east-1".into(),
+        endpoint: Some(format!("http://127.0.0.1:{host_port}")),
+        access_key_id: "test".into(),
+        secret_access_key: "test".into(),
+        allow_http: true,
+    };
+    (container, config)
+}
+```
+
+Browser tests start the same image in `e2e/run.sh`, and CI runs it as a service
+(`adobe/s3mock:4.7.0`, port 9090, `COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS`).
 
 ## Running
 

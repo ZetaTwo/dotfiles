@@ -209,6 +209,9 @@ Notes:
 ## Calling external HTTP APIs
 
 - Use the shared `state.http_client` and an endpoint taken from `state.config`, never hard-coded.
+- When a request's URL carries a secret (an API key in the query string), pass any
+  `reqwest::Error` through `e.without_url()` before logging, storing or returning it. Its
+  `Display` includes the full URL, and so the key.
 - Decide how upstream failures degrade. Prefer storing `NULL` metadata and logging over failing
   the user's write. Cache fetched results on the row (JSONB) when they are fetched once and
   never refreshed.

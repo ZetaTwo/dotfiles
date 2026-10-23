@@ -17,6 +17,10 @@ pub use session::{OptionalSession, Session};
 
 ## src/auth/paseto.rs
 
+Every token carries a `pur` (purpose) claim, and decoding checks it. Without it, any token the
+app issues with a `sub` would also pass as an access token, such as a refresh token or a
+short-lived token for some flow.
+
 ```rust
 use base64::Engine;
 use chrono::{Duration, Utc};
@@ -40,6 +44,10 @@ impl PasetoKey {
     }
 }
 
+/// Every token carries a purpose claim so one kind can never be replayed as another.
+const ACCESS_PURPOSE: &str = "access";
+const REFRESH_PURPOSE: &str = "refresh";
+
 pub struct AccessClaims {
     pub user_id: Uuid,
     pub token_generation: i32,
@@ -56,45 +64,67 @@ fn paseto_err<E: Into<PasetoError>>(context: &'static str) -> impl Fn(E) -> AppE
 }
 
 pub fn encode_access_token(key: &PasetoKey, claims: &AccessClaims) -> Result<String, AppError> {
+    const CTX: &str = "encoding access token";
     let exp = (Utc::now() + Duration::minutes(15)).to_rfc3339();
     let user_id = claims.user_id.to_string();
     PasetoBuilder::<V4, Local>::default()
-        .set_claim(ExpirationClaim::try_from(exp).map_err(paseto_err("encoding access token"))?)
+        .set_claim(ExpirationClaim::try_from(exp).map_err(paseto_err(CTX))?)
         .set_claim(SubjectClaim::from(user_id.as_str()))
-        .set_claim(CustomClaim::new("gen", claims.token_generation)
-            .map_err(paseto_err("encoding access token"))?)
-        .set_claim(CustomClaim::new("adm", claims.is_admin)
-            .map_err(paseto_err("encoding access token"))?)
+        .set_claim(CustomClaim::new("pur", ACCESS_PURPOSE).map_err(paseto_err(CTX))?)
+        .set_claim(CustomClaim::new("gen", claims.token_generation).map_err(paseto_err(CTX))?)
+        .set_claim(CustomClaim::new("adm", claims.is_admin).map_err(paseto_err(CTX))?)
         .build(&key.0)
-        .map_err(paseto_err("encoding access token"))
+        .map_err(paseto_err(CTX))
 }
 
-// encode_refresh_token: same, Duration::days(30), no "adm" claim.
+// encode_refresh_token: same, Duration::days(30), REFRESH_PURPOSE, no "adm" claim.
+
+/// Parses a token and checks its purpose. Any failure (bad key, expired, garbage, wrong purpose)
+/// is a 401, not a 500.
+fn parse(key: &PasetoKey, token: &str, purpose: &str) -> Result<serde_json::Value, AppError> {
+    let json = PasetoParser::<V4, Local>::default().parse(token, &key.0).map_err(|e| {
+        tracing::debug!(error = %e, purpose, "token failed to parse");
+        AppError::Unauthorized
+    })?;
+    if json["pur"].as_str() != Some(purpose) {
+        return Err(AppError::Unauthorized);
+    }
+    Ok(json)
+}
+
+fn subject(json: &serde_json::Value) -> Result<Uuid, AppError> {
+    json["sub"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or(AppError::Unauthorized)
+}
 
 pub fn decode_access_token(key: &PasetoKey, token: &str) -> Result<AccessClaims, AppError> {
-    // Any parse/validation failure (bad key, expired, garbage) is a 401, not a 500.
-    let json = PasetoParser::<V4, Local>::default()
-        .parse(token, &key.0)
-        .map_err(|e| {
-            tracing::debug!(error = %e, "access token failed to parse");
-            AppError::Unauthorized
-        })?;
-
-    let user_id = json["sub"].as_str()
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or(AppError::Unauthorized)?;
-    let token_generation = json["gen"].as_i64().ok_or(AppError::Unauthorized)? as i32;
-    let is_admin = json["adm"].as_bool().ok_or(AppError::Unauthorized)?;
-
-    Ok(AccessClaims { user_id, token_generation, is_admin })
+    let json = parse(key, token, ACCESS_PURPOSE)?;
+    Ok(AccessClaims {
+        user_id: subject(&json)?,
+        token_generation: json["gen"].as_i64().ok_or(AppError::Unauthorized)? as i32,
+        is_admin: json["adm"].as_bool().ok_or(AppError::Unauthorized)?,
+    })
 }
 
-// decode_refresh_token: same minus "adm".
+// decode_refresh_token: parse(key, token, REFRESH_PURPOSE), minus "adm".
 ```
 
-Unit tests to include: access and refresh round-trips, rejecting a token from a different key,
-and rejecting garbage. Build test keys with
-`base64::engine::general_purpose::STANDARD.encode([7u8; 32])`.
+When an app needs short-lived tokens for a flow, add an enum of purposes and a generic
+`encode_payload` / `decode_payload<T>` pair. Examples are OAuth state, a magic link, and a
+pending sign-up waiting for an email. The pair puts a serde payload in a `dat` claim and checks
+`pur` through the same `parse`. Such tokens are stateless, so they need no table and no cleanup.
+
+Unit tests to include:
+- access and refresh round-trips;
+- a refresh token rejected as an access token (wrong purpose);
+- a token from a different key rejected;
+- an expired token rejected;
+- garbage rejected;
+- a key that isn't 32 bytes is a `StartupError`.
+
+Build test keys with `base64::engine::general_purpose::STANDARD.encode([7u8; 32])`.
 
 ## src/auth/password.rs
 
