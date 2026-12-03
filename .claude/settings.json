@@ -1,5 +1,9 @@
 {
-  "theme": "dark",
+  "effortLevel": "high",
   "tui": "fullscreen",
-  "effortLevel": "high"
+  "theme": "dark",
+  "switchModelsOnFlag": true,
+  "enabledPlugins": {
+    "rust-analyzer-lsp@claude-plugins-official": true
+  }
 }
