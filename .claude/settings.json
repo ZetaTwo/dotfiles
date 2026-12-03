@@ -2,7 +2,7 @@
   "effortLevel": "high",
   "tui": "fullscreen",
   "theme": "dark",
-  "switchModelsOnFlag": true,
+  "switchModelsOnFlag": false,
   "enabledPlugins": {
     "rust-analyzer-lsp@claude-plugins-official": true
   }
