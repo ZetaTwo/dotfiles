@@ -101,6 +101,9 @@ CLAUDE.md    # includes "## Deviations from fullstack-webapp"
   - real rows win;
   - seed users can't log in;
   - time-dependent rows are keyed by date or week, so the data rolls forward.
+- `migrate` and `seed` connect through `db::connect`, which retries for 60 s with a WARN line
+  per attempt, so a database or DNS that is still starting doesn't turn into an ERROR. Interactive
+  subcommands (admin CLIs) call `establish` directly and fail fast.
 - `migrate` and `seed` always log JSON. `main` reports a `StartupError` as a `tracing::error!`
   once tracing is up, and with `eprintln!` before that.
 - `serve` shuts down gracefully on SIGTERM or Ctrl-C (`with_graceful_shutdown`). As a container's

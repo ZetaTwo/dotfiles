@@ -176,10 +176,12 @@ fn conflict_message(constraint_name: Option<&str>) -> String {
 pub mod schema;
 
 use std::ops::{Deref, DerefMut};
+use std::time::{Duration, Instant};
 
 use axum::extract::{FromRef, FromRequestParts};
 use axum::http::request::Parts;
 use diesel::Connection;
+use diesel::pg::PgConnection;
 use diesel_async::AsyncPgConnection;
 use diesel_async::pooled_connection::AsyncDieselConnectionManager;
 use diesel_async::pooled_connection::deadpool::{Object, Pool};
@@ -196,9 +198,30 @@ pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
 /// `PgConnection` just for the migration step. Shared by the dev-time `auto_migrate` flag and
 /// the testcontainers integration harness.
 pub fn run_pending_migrations(database_url: &str) -> Result<(), StartupError> {
-    let mut conn = diesel::pg::PgConnection::establish(database_url)?;
+    let mut conn = connect(database_url)?;
     conn.run_pending_migrations(MIGRATIONS)?;
     Ok(())
+}
+
+/// How long `connect` keeps retrying. Covers Postgres and cluster DNS still coming up, e.g.
+/// after a node reboot, when the `migrate` and `seed` deploy steps start alongside the database.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECT_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Opens a sync connection, retrying with a WARN line until `CONNECT_TIMEOUT` while the database
+/// isn't reachable yet. Only the last failure becomes an error.
+pub fn connect(database_url: &str) -> Result<PgConnection, StartupError> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        match PgConnection::establish(database_url) {
+            Ok(conn) => return Ok(conn),
+            Err(err) if Instant::now() < deadline => {
+                tracing::warn!(error = %err, "database not reachable yet, retrying");
+                std::thread::sleep(CONNECT_RETRY_INTERVAL);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 pub fn build_pool(database_url: &str) -> DbPool {

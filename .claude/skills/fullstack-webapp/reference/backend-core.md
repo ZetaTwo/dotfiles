@@ -259,7 +259,6 @@ use <app>_backend::config::{self, Config, LogFormat};
 use <app>_backend::startup::StartupError;
 use <app>_backend::{AppState, auth::paseto::PasetoKey, build_router, db};
 use clap::{Parser, Subcommand};
-use diesel::Connection;
 
 #[derive(Parser, Debug)]
 #[command(name = "<app>-backend")]
@@ -314,7 +313,7 @@ async fn run() -> Result<(), StartupError> {
             if !file.seed.enabled {
                 return Err(StartupError::SeedDisabled(cli.config));
             }
-            let mut conn = diesel::pg::PgConnection::establish(&file.database.url)?;
+            let mut conn = db::connect(&file.database.url)?;
             let inserted = <app>_backend::seed::run(&mut conn)?;
             tracing::info!(inserted, "seeding complete");
             Ok(())
